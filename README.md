@@ -76,7 +76,7 @@ MADA consists of the following major components:
 | 3 | Project scanning and project-aware chat | Completed |
 | 4 | Mule XML and project static analysis | Completed |
 | 5 | AI-powered project analysis explanation | Completed |
-| 6 | Evidence-based issue detection | Planned |
+| 6 | Evidence-based issue detection | Completed |
 | 7 | Mule runtime log analysis and debugging | Planned |
 | 8 | Natural-language requirement understanding | Planned |
 | 9 | Architecture and implementation planning | Planned |
