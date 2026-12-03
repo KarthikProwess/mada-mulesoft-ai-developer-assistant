@@ -20,6 +20,7 @@ from app.providers.registry import (
 
 from app.agents.mule_project_analyzer import MuleProjectAnalyzer
 from app.agents.ai_analysis_agent import AIAnalysisAgent
+from app.agents.mule_log_analyzer import MuleLogAnalyzer
 
 
 # ============================================================
@@ -29,10 +30,11 @@ from app.agents.ai_analysis_agent import AIAnalysisAgent
 HOST = "127.0.0.1"
 PORT = 8000
 
-MAX_REQUEST_SIZE = 2 * 1024 * 1024
+MAX_REQUEST_SIZE = 12 * 1024 * 1024
 MAX_PROJECT_CONTEXT_CHARS = 12000
 MAX_HISTORY_MESSAGES = 4
 MAX_XML_SIZE = 2 * 1024 * 1024
+MAX_LOG_SIZE = 10 * 1024 * 1024
 
 ACTIVE_CONFIG = {
     "provider": None,
@@ -193,6 +195,44 @@ def analyze_xml_content(filename, xml_content):
 
 
 # ============================================================
+# MULE RUNTIME LOG ANALYSIS
+# ============================================================
+
+def analyze_log_content(filename, log_content):
+    """
+    Analyze Mule runtime or deployment log content locally.
+
+    This performs static log analysis only. It does not execute Mule
+    applications or contact external systems.
+    """
+
+    if not isinstance(filename, str) or not filename.strip():
+        raise ValueError("A filename is required.")
+
+    if not isinstance(log_content, str) or not log_content.strip():
+        raise ValueError("Log content cannot be empty.")
+
+    log_bytes = log_content.encode("utf-8")
+
+    if len(log_bytes) > MAX_LOG_SIZE:
+        raise ValueError(
+            "Log file exceeds the maximum allowed size of 10 MB."
+        )
+
+    safe_filename = Path(filename).name
+
+    if not safe_filename.lower().endswith((".log", ".txt")):
+        raise ValueError("Only .log and .txt files can be analyzed.")
+
+    analyzer = MuleLogAnalyzer()
+
+    return analyzer.analyze_content(
+        log_content,
+        source=safe_filename
+    )
+
+
+# ============================================================
 # AI-POWERED ANALYSIS
 # ============================================================
 
@@ -269,6 +309,61 @@ def run_ai_analysis(analysis_result):
         "success": True,
         "application": ai_result.get("application"),
         "analysis_status": ai_result.get("analysis_status"),
+        "provider": ai_result.get("provider"),
+        "model": ai_result.get("model"),
+        "ai_analysis": ai_result.get("ai_analysis"),
+        "report_saved": report_saved,
+        "report_path": report_path,
+        "report_save_error": report_save_error
+    }
+
+
+def run_ai_log_analysis(log_result):
+    """Explain structured Mule runtime log findings using the active AI provider."""
+
+    if not isinstance(log_result, dict) or not log_result:
+        raise ValueError("Log analysis result must be a non-empty JSON object.")
+
+    provider_id = ACTIVE_CONFIG.get("provider")
+    model = ACTIVE_CONFIG.get("model")
+
+    if not provider_id or not model:
+        raise RuntimeError(
+            "Configure an AI provider and model before requesting an AI log explanation."
+        )
+
+    provider = get_active_provider()
+    ai_agent = AIAnalysisAgent()
+
+    ai_result = ai_agent.analyze_log(
+        log_result,
+        provider,
+        model
+    )
+
+    if not isinstance(ai_result, dict) or not ai_result.get("success"):
+        raise RuntimeError("AI log explanation could not be completed.")
+
+    report_path = None
+    report_saved = False
+    report_save_error = None
+
+    try:
+        report_path = ai_agent.save_log_report(
+            ai_result,
+            "reports/mada-runtime-debugging-report.md"
+        )
+        if report_path is not None:
+            report_path = str(report_path)
+        report_saved = True
+    except (OSError, ValueError) as error:
+        report_save_error = str(error)
+        print("[MADA] Runtime debugging report could not be saved:", report_save_error)
+
+    return {
+        "success": True,
+        "source": ai_result.get("source"),
+        "total_findings": ai_result.get("total_findings"),
         "provider": ai_result.get("provider"),
         "model": ai_result.get("model"),
         "ai_analysis": ai_result.get("ai_analysis"),
@@ -603,6 +698,73 @@ class MADARequestHandler(BaseHTTPRequestHandler):
             return
 
         # ----------------------------------------------------
+        # MULE RUNTIME LOG ANALYSIS
+        # ----------------------------------------------------
+
+        if path == "/analyze/log":
+
+            filename = data.get("filename")
+            log_content = data.get("log_content")
+            include_ai = data.get("include_ai", False)
+
+            if not isinstance(include_ai, bool):
+                self.send_json(400, {
+                    "success": False,
+                    "error": "include_ai must be true or false."
+                })
+                return
+
+            try:
+                # Static analysis always runs first and remains available
+                # even when an optional AI explanation is requested.
+                result = analyze_log_content(filename, log_content)
+
+            except ValueError as error:
+                self.send_json(400, {
+                    "success": False,
+                    "error": str(error)
+                })
+                return
+
+            except Exception as error:
+                print("[MADA] Log analysis error:", str(error))
+                self.send_json(500, {
+                    "success": False,
+                    "error": "Mule runtime log analysis failed."
+                })
+                return
+
+            response_data = {
+                "success": True,
+                "message": "Mule runtime log analysis completed.",
+                "analysis": result,
+                "ai_explanation_requested": include_ai
+            }
+
+            if include_ai:
+                try:
+                    response_data["ai_explanation"] = run_ai_log_analysis(result)
+                except (ValueError, RuntimeError) as error:
+                    # Preserve the successful static findings if AI is not
+                    # configured or the AI explanation cannot be completed.
+                    response_data["ai_explanation"] = {
+                        "success": False,
+                        "error": str(error)
+                    }
+                except Exception as error:
+                    print("[MADA] AI log explanation error:", str(error))
+                    response_data["ai_explanation"] = {
+                        "success": False,
+                        "error": (
+                            "AI log explanation failed. Check the provider "
+                            "configuration and backend logs."
+                        )
+                    }
+
+            self.send_json(200, response_data)
+            return
+
+        # ----------------------------------------------------
         # UNIFIED MULE XML ANALYSIS
         # ----------------------------------------------------
 
@@ -916,6 +1078,7 @@ def start_server():
     print(f" Providers: http://{HOST}:{PORT}/providers")
     print(f" Models: http://{HOST}:{PORT}/models")
     print(f" XML Analysis: http://{HOST}:{PORT}/analyze/xml")
+    print(f" Log Analysis: http://{HOST}:{PORT}/analyze/log")
     print(f" AI Analysis: http://{HOST}:{PORT}/analyze/ai")
     print("----------------------------------------")
 
