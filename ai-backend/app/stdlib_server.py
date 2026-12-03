@@ -21,7 +21,9 @@ from app.providers.registry import (
 from app.agents.mule_project_analyzer import MuleProjectAnalyzer
 from app.agents.ai_analysis_agent import AIAnalysisAgent
 from app.agents.mule_log_analyzer import MuleLogAnalyzer
-
+from app.agents.debugging_recommendation_agent import (
+    DebuggingRecommendationAgent
+)
 
 # ============================================================
 # MADA SERVER CONFIGURATION
@@ -200,10 +202,13 @@ def analyze_xml_content(filename, xml_content):
 
 def analyze_log_content(filename, log_content):
     """
-    Analyze Mule runtime or deployment log content locally.
+    Analyze Mule runtime or deployment logs.
 
-    This performs static log analysis only. It does not execute Mule
-    applications or contact external systems.
+    Processing:
+    1. Validate the supplied log.
+    2. Perform static log analysis.
+    3. Generate deterministic debugging recommendations.
+    4. Return both results without modifying original findings.
     """
 
     if not isinstance(filename, str) or not filename.strip():
@@ -222,14 +227,30 @@ def analyze_log_content(filename, log_content):
     safe_filename = Path(filename).name
 
     if not safe_filename.lower().endswith((".log", ".txt")):
-        raise ValueError("Only .log and .txt files can be analyzed.")
+        raise ValueError(
+            "Only .log and .txt files can be analyzed."
+        )
 
+    # STEP 1: Perform static log analysis.
     analyzer = MuleLogAnalyzer()
 
-    return analyzer.analyze_content(
+    result = analyzer.analyze_content(
         log_content,
         source=safe_filename
     )
+
+    # STEP 2: Generate intelligent debugging recommendations.
+    recommendation_agent = DebuggingRecommendationAgent()
+
+    recommendation_result = recommendation_agent.analyze(
+        result
+    )
+
+    # STEP 3: Add recommendations as a separate section.
+    # Original findings remain unchanged.
+    result["debugging_recommendations"] = recommendation_result
+
+    return result
 
 
 # ============================================================

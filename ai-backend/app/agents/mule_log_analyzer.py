@@ -276,14 +276,24 @@ class MuleLogAnalyzer:
 
     def enrich_log_entry(self, entry):
         """
-        Extract errors and exceptions from both the log message
-        and the complete grouped stack trace.
+        Extract Mule errors and Java exceptions from:
+        - Logger
+        - Log message
+        - Grouped stack trace
+
+        Including logger prevents Mule error codes from being missed
+        when the parser captures them in the logger field.
         """
 
+        logger = entry.get("logger", "")
         message = entry.get("message", "")
         stack_trace = entry.get("stack_trace", "")
 
-        combined_text = f"{message}\n{stack_trace}"
+        combined_text = (
+            f"{logger}\n"
+            f"{message}\n"
+            f"{stack_trace}"
+        )
 
         error_codes = self.extract_mule_errors(combined_text)
         exceptions = self.extract_java_exceptions(combined_text)
