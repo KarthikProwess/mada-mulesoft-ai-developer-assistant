@@ -24,7 +24,6 @@ class MuleLogAnalyzer:
 
     MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 
-
     # Sensitive values are redacted before parsing so they cannot flow into
     # entries, findings, evidence, reports, or the AI analysis context.
     REDACTED = "[REDACTED]"
@@ -68,7 +67,9 @@ class MuleLogAnalyzer:
         r"(?:\.[A-Za-z0-9_-]{5,})?\b"
     )
 
-    AWS_ACCESS_KEY_PATTERN = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
+    AWS_ACCESS_KEY_PATTERN = re.compile(
+        r"\bAKIA[0-9A-Z]{16}\b"
+    )
 
     EMAIL_PATTERN = re.compile(
         r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
@@ -77,36 +78,80 @@ class MuleLogAnalyzer:
     @classmethod
     def redact_sensitive_data(cls, content):
         """Redact common secrets and email addresses from log text."""
+
         if not isinstance(content, str):
             raise TypeError("Log content must be a string.")
 
-        redacted = cls.PRIVATE_KEY_PATTERN.sub(cls.REDACTED, content)
+        redacted = cls.PRIVATE_KEY_PATTERN.sub(
+            cls.REDACTED, content
+        )
+
         redacted = cls.AUTH_HEADER_PATTERN.sub(
-            lambda match: match.group(1) + cls.REDACTED, redacted
-        )
-        redacted = cls.BEARER_PATTERN.sub(
-            "Bearer " + cls.REDACTED, redacted
-        )
-        redacted = cls.BASIC_AUTH_PATTERN.sub(
-            "Basic " + cls.REDACTED, redacted
-        )
-        redacted = cls.SECRET_ASSIGNMENT_PATTERN.sub(
-            lambda match: match.group(1) + cls.REDACTED, redacted
-        )
-        redacted = cls.URL_CREDENTIAL_PATTERN.sub(
-            lambda match: match.group(1) + cls.REDACTED + match.group(2),
+            lambda match: match.group(1) + cls.REDACTED,
             redacted
         )
-        redacted = cls.JWT_PATTERN.sub(cls.REDACTED, redacted)
-        redacted = cls.AWS_ACCESS_KEY_PATTERN.sub(cls.REDACTED, redacted)
-        redacted = cls.EMAIL_PATTERN.sub(cls.REDACTED, redacted)
+
+        redacted = cls.BEARER_PATTERN.sub(
+            "Bearer " + cls.REDACTED,
+            redacted
+        )
+
+        redacted = cls.BASIC_AUTH_PATTERN.sub(
+            "Basic " + cls.REDACTED,
+            redacted
+        )
+
+        redacted = cls.SECRET_ASSIGNMENT_PATTERN.sub(
+            lambda match: match.group(1) + cls.REDACTED,
+            redacted
+        )
+
+        redacted = cls.URL_CREDENTIAL_PATTERN.sub(
+            lambda match: (
+                match.group(1) + cls.REDACTED + match.group(2)
+            ),
+            redacted
+        )
+
+        redacted = cls.JWT_PATTERN.sub(
+            cls.REDACTED, redacted
+        )
+
+        redacted = cls.AWS_ACCESS_KEY_PATTERN.sub(
+            cls.REDACTED, redacted
+        )
+
+        redacted = cls.EMAIL_PATTERN.sub(
+            cls.REDACTED, redacted
+        )
 
         return redacted
+
+    # ---------------------------------------------------------
+    # 1. Log patterns
+    # ---------------------------------------------------------
+
+    # Timestamp-first format:
+    # 2026-12-03 10:00:00,000 INFO [main] logger: message
 
     LOG_PATTERN = re.compile(
         r"^(?P<timestamp>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
         r"(?:[.,]\d+)?)\s+"
         r"(?P<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s+"
+        r"(?:\[(?P<thread>[^\]]+)\]\s+)?"
+        r"(?P<logger>[\w.$:-]+)"
+        r"(?:\s*[:\-]\s*|\s+)?"
+        r"(?P<message>.*)$",
+        re.IGNORECASE
+    )
+
+    # Level-first format:
+    # INFO 2026-12-03 10:00:00,000 [main] logger: message
+
+    LEVEL_FIRST_LOG_PATTERN = re.compile(
+        r"^(?P<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s+"
+        r"(?P<timestamp>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
+        r"(?:[.,]\d+)?)\s+"
         r"(?:\[(?P<thread>[^\]]+)\]\s+)?"
         r"(?P<logger>[\w.$:-]+)"
         r"(?:\s*[:\-]\s*|\s+)?"
@@ -131,13 +176,24 @@ class MuleLogAnalyzer:
         self.analysis_result = {}
 
     # ---------------------------------------------------------
-    # 1. Parse individual log lines
+    # 2. Parse individual log lines
     # ---------------------------------------------------------
 
     def parse_log_line(self, line, line_number=None):
-        """Parse a timestamped Mule runtime log line."""
+        """
+        Parse timestamp-first and level-first Mule runtime log lines.
+        """
 
-        match = self.LOG_PATTERN.match(line.strip())
+        cleaned_line = line.strip().lstrip("\ufeff").strip()
+
+        # First try timestamp-first format.
+        match = self.LOG_PATTERN.match(cleaned_line)
+
+        # If timestamp-first parsing fails, try level-first format.
+        if not match:
+            match = self.LEVEL_FIRST_LOG_PATTERN.match(
+                cleaned_line
+            )
 
         if not match:
             return None
@@ -160,7 +216,7 @@ class MuleLogAnalyzer:
         }
 
     # ---------------------------------------------------------
-    # 2. Extract Mule error codes
+    # 3. Extract Mule error codes
     # ---------------------------------------------------------
 
     def extract_mule_errors(self, text):
@@ -174,7 +230,7 @@ class MuleLogAnalyzer:
         ))
 
     # ---------------------------------------------------------
-    # 3. Extract Java exceptions
+    # 4. Extract Java exceptions
     # ---------------------------------------------------------
 
     def extract_java_exceptions(self, text):
@@ -196,7 +252,7 @@ class MuleLogAnalyzer:
         return list(dict.fromkeys(matches))
 
     # ---------------------------------------------------------
-    # 4. Generate recommendations
+    # 5. Generate recommendations
     # ---------------------------------------------------------
 
     def generate_recommendations(self, error_codes, exceptions):
@@ -271,7 +327,7 @@ class MuleLogAnalyzer:
         return list(dict.fromkeys(recommendations))
 
     # ---------------------------------------------------------
-    # 5. Enrich parsed log entries
+    # 6. Enrich parsed log entries
     # ---------------------------------------------------------
 
     def enrich_log_entry(self, entry):
@@ -295,8 +351,13 @@ class MuleLogAnalyzer:
             f"{stack_trace}"
         )
 
-        error_codes = self.extract_mule_errors(combined_text)
-        exceptions = self.extract_java_exceptions(combined_text)
+        error_codes = self.extract_mule_errors(
+            combined_text
+        )
+
+        exceptions = self.extract_java_exceptions(
+            combined_text
+        )
 
         entry["mule_errors"] = error_codes
         entry["mule_error_codes"] = error_codes
@@ -310,7 +371,7 @@ class MuleLogAnalyzer:
         return entry
 
     # ---------------------------------------------------------
-    # 6. Group stack trace lines
+    # 7. Group stack trace lines
     # ---------------------------------------------------------
 
     def group_stack_traces(self, lines):
@@ -358,7 +419,7 @@ class MuleLogAnalyzer:
         return entries
 
     # ---------------------------------------------------------
-    # 7. Build evidence
+    # 8. Build evidence
     # ---------------------------------------------------------
 
     def build_evidence(self, entry):
@@ -378,7 +439,7 @@ class MuleLogAnalyzer:
         ).strip()
 
     # ---------------------------------------------------------
-    # 8. Detect issues
+    # 9. Detect issues
     # ---------------------------------------------------------
 
     def detect_issues(self, entries):
@@ -440,7 +501,7 @@ class MuleLogAnalyzer:
         return findings
 
     # ---------------------------------------------------------
-    # 9. Analyze log content
+    # 10. Analyze log content
     # ---------------------------------------------------------
 
     def analyze_content(self, content, source="memory"):
@@ -506,7 +567,7 @@ class MuleLogAnalyzer:
         return result
 
     # ---------------------------------------------------------
-    # 10. Analyze a log file
+    # 11. Analyze a log file
     # ---------------------------------------------------------
 
     def analyze_file(self, file_path):
@@ -545,7 +606,7 @@ class MuleLogAnalyzer:
         )
 
     # ---------------------------------------------------------
-    # 11. Generate readable report
+    # 12. Generate readable report
     # ---------------------------------------------------------
 
     def get_report(self, result=None):
@@ -617,7 +678,7 @@ class MuleLogAnalyzer:
 
 
 # -------------------------------------------------------------
-# 12. Command-line execution
+# 13. Command-line execution
 # -------------------------------------------------------------
 
 if __name__ == "__main__":
