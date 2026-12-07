@@ -10,8 +10,19 @@ class AIProvider(ABC):
         pass
 
     @abstractmethod
-    def generate_response(self, messages, model):
-        """Generate a response using the selected model."""
+    def generate_response(
+        self,
+        messages,
+        model,
+        max_output_tokens=None
+    ):
+        """
+        Generate a response using the selected model.
+
+        max_output_tokens:
+            Optional task-specific output token limit.
+            None means use the provider's default.
+        """
         pass
 
     @abstractmethod

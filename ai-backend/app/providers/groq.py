@@ -1,4 +1,6 @@
+
 import json
+
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
@@ -10,6 +12,8 @@ class GroqProvider:
     ]
 
     API_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+    DEFAULT_MAX_OUTPUT_TOKENS = 700
 
     def __init__(self, api_key=None):
         self.api_key = api_key
@@ -23,19 +27,39 @@ class GroqProvider:
 
         return True
 
-    def generate_response(self, messages, model):
+    def generate_response(
+        self,
+        messages,
+        model,
+        max_output_tokens=None
+    ):
 
         if not self.api_key:
             raise RuntimeError("Groq API key is missing.")
 
         if model not in self.MODELS:
-            raise RuntimeError("Unsupported Groq model: " + model)
+            raise RuntimeError("Unsupported Groq model: " + str(model))
+
+        output_limit = (
+            max_output_tokens
+            if max_output_tokens is not None
+            else self.DEFAULT_MAX_OUTPUT_TOKENS
+        )
+
+        if (
+            isinstance(output_limit, bool)
+            or not isinstance(output_limit, int)
+            or output_limit <= 0
+        ):
+            raise ValueError(
+                "max_output_tokens must be a positive integer."
+            )
 
         payload = {
             "model": model,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 700
+            "max_tokens": output_limit
         }
 
         request = Request(
@@ -60,15 +84,30 @@ class GroqProvider:
 
             if not choices:
                 raise RuntimeError(
-                    "Groq returned no response: " + str(result)
+                    "Groq returned no response."
                 )
 
-            answer = choices[0].get("message", {}).get("content", "")
+            choice = choices[0]
 
-            if not answer:
-                raise RuntimeError("Groq returned an empty response.")
+            if choice.get("finish_reason") == "length":
+                raise RuntimeError(
+                    "Groq response was truncated because it reached "
+                    "the output token limit. Increase the limit or "
+                    "simplify the requirement."
+                )
 
-            return answer
+            answer = (
+                choice
+                .get("message", {})
+                .get("content", "")
+            )
+
+            if not isinstance(answer, str) or not answer.strip():
+                raise RuntimeError(
+                    "Groq returned an empty response."
+                )
+
+            return answer.strip()
 
         except HTTPError as error:
 
@@ -85,27 +124,32 @@ class GroqProvider:
                     if isinstance(error_value, dict):
                         message = error_value.get(
                             "message",
-                            str(error_value)
+                            "Unknown API error."
                         )
                     else:
                         message = str(error_value)
 
                 except json.JSONDecodeError:
-                    message = error_body or "Empty error response."
+                    message = "Unable to parse API error details."
 
             except Exception:
                 message = "Could not read the API error response."
 
             raise RuntimeError(
-                f"Groq API error ({error.code}): {message[:1500]}"
+                f"Groq API error ({error.code}): {message[:1000]}"
             ) from None
 
-        except URLError as error:
+        except URLError:
             raise RuntimeError(
-                "Could not connect to Groq: " + str(error.reason)
+                "Could not connect to Groq. Check your network connection."
             ) from None
 
         except TimeoutError:
             raise RuntimeError(
                 "Groq request timed out."
+            ) from None
+
+        except json.JSONDecodeError:
+            raise RuntimeError(
+                "Groq returned an invalid JSON response."
             ) from None

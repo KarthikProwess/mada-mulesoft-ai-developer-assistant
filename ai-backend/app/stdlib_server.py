@@ -24,6 +24,10 @@ from app.agents.mule_log_analyzer import MuleLogAnalyzer
 from app.agents.debugging_recommendation_agent import (
     DebuggingRecommendationAgent
 )
+from app.agents.requirement_analysis_agent import (
+    RequirementAnalysisAgent
+)
+
 
 # ============================================================
 # MADA SERVER CONFIGURATION
@@ -37,6 +41,7 @@ MAX_PROJECT_CONTEXT_CHARS = 12000
 MAX_HISTORY_MESSAGES = 4
 MAX_XML_SIZE = 2 * 1024 * 1024
 MAX_LOG_SIZE = 10 * 1024 * 1024
+MAX_REQUIREMENT_TEXT_CHARS = 10000
 
 ACTIVE_CONFIG = {
     "provider": None,
@@ -51,7 +56,6 @@ CHAT_HISTORY = []
 # MADA SYSTEM PROMPT
 # ============================================================
 
-# Use the dedicated MuleSoft system prompt.
 SYSTEM_PROMPT = MULESOFT_SYSTEM_PROMPT
 
 
@@ -339,18 +343,105 @@ def run_ai_analysis(analysis_result):
     }
 
 
-def run_ai_log_analysis(log_result):
-    """Explain structured Mule runtime log findings using the active AI provider."""
+# ============================================================
+# REQUIREMENT ANALYSIS
+# ============================================================
 
-    if not isinstance(log_result, dict) or not log_result:
-        raise ValueError("Log analysis result must be a non-empty JSON object.")
+def run_requirement_analysis(requirement_text):
+    """
+    Convert natural-language MuleSoft requirements into
+    a structured requirement specification.
+
+    Uses the currently configured AI provider.
+
+    This agent only analyzes requirements.
+    It does not create or modify project files.
+    """
+
+    if not isinstance(requirement_text, str):
+        raise ValueError(
+            "Requirement text must be a string."
+        )
+
+    requirement_text = requirement_text.strip()
+
+    if not requirement_text:
+        raise ValueError(
+            "Requirement text cannot be empty."
+        )
+
+    if len(requirement_text) > MAX_REQUIREMENT_TEXT_CHARS:
+        raise ValueError(
+            "Requirement text exceeds the maximum allowed size."
+        )
 
     provider_id = ACTIVE_CONFIG.get("provider")
     model = ACTIVE_CONFIG.get("model")
 
     if not provider_id or not model:
         raise RuntimeError(
-            "Configure an AI provider and model before requesting an AI log explanation."
+            "Configure an AI provider and model before "
+            "running requirement analysis."
+        )
+
+    provider = get_active_provider()
+
+    requirement_agent = RequirementAnalysisAgent()
+
+    result = requirement_agent.analyze(
+        requirement_text,
+        provider,
+        model
+    )
+
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "Requirement Analysis Agent returned an invalid response."
+        )
+
+    if not result.get("success"):
+        raise RuntimeError(
+            result.get("error")
+            or "Requirement analysis could not be completed."
+        )
+
+    specification = result.get("specification")
+
+    if not isinstance(specification, dict):
+        raise RuntimeError(
+            "Requirement Analysis Agent returned an invalid specification."
+        )
+
+    return {
+        "success": True,
+        "provider": provider_id,
+        "model": model,
+        "specification": specification
+    }
+
+
+# ============================================================
+# AI-POWERED LOG EXPLANATION
+# ============================================================
+
+def run_ai_log_analysis(log_result):
+    """
+    Explain structured Mule runtime log findings
+    using the active AI provider.
+    """
+
+    if not isinstance(log_result, dict) or not log_result:
+        raise ValueError(
+            "Log analysis result must be a non-empty JSON object."
+        )
+
+    provider_id = ACTIVE_CONFIG.get("provider")
+    model = ACTIVE_CONFIG.get("model")
+
+    if not provider_id or not model:
+        raise RuntimeError(
+            "Configure an AI provider and model before "
+            "requesting an AI log explanation."
         )
 
     provider = get_active_provider()
@@ -363,23 +454,34 @@ def run_ai_log_analysis(log_result):
     )
 
     if not isinstance(ai_result, dict) or not ai_result.get("success"):
-        raise RuntimeError("AI log explanation could not be completed.")
+        raise RuntimeError(
+            "AI log explanation could not be completed."
+        )
 
     report_path = None
     report_saved = False
     report_save_error = None
 
     try:
+
         report_path = ai_agent.save_log_report(
             ai_result,
             "reports/mada-runtime-debugging-report.md"
         )
+
         if report_path is not None:
             report_path = str(report_path)
+
         report_saved = True
+
     except (OSError, ValueError) as error:
+
         report_save_error = str(error)
-        print("[MADA] Runtime debugging report could not be saved:", report_save_error)
+
+        print(
+            "[MADA] Runtime debugging report could not be saved:",
+            report_save_error
+        )
 
     return {
         "success": True,
@@ -530,11 +632,13 @@ class MADARequestHandler(BaseHTTPRequestHandler):
     def read_json_body(self):
 
         try:
+
             content_length = int(
                 self.headers.get("Content-Length", 0)
             )
 
         except ValueError:
+
             raise ValueError(
                 "Invalid Content-Length header."
             )
@@ -560,6 +664,7 @@ class MADARequestHandler(BaseHTTPRequestHandler):
             )
 
         except (json.JSONDecodeError, UnicodeDecodeError):
+
             raise ValueError(
                 "Invalid JSON request."
             )
@@ -729,30 +834,42 @@ class MADARequestHandler(BaseHTTPRequestHandler):
             include_ai = data.get("include_ai", False)
 
             if not isinstance(include_ai, bool):
+
                 self.send_json(400, {
                     "success": False,
                     "error": "include_ai must be true or false."
                 })
+
                 return
 
             try:
-                # Static analysis always runs first and remains available
-                # even when an optional AI explanation is requested.
-                result = analyze_log_content(filename, log_content)
+
+                result = analyze_log_content(
+                    filename,
+                    log_content
+                )
 
             except ValueError as error:
+
                 self.send_json(400, {
                     "success": False,
                     "error": str(error)
                 })
+
                 return
 
             except Exception as error:
-                print("[MADA] Log analysis error:", str(error))
+
+                print(
+                    "[MADA] Log analysis error:",
+                    str(error)
+                )
+
                 self.send_json(500, {
                     "success": False,
                     "error": "Mule runtime log analysis failed."
                 })
+
                 return
 
             response_data = {
@@ -763,26 +880,37 @@ class MADARequestHandler(BaseHTTPRequestHandler):
             }
 
             if include_ai:
+
                 try:
-                    response_data["ai_explanation"] = run_ai_log_analysis(result)
+
+                    response_data["ai_explanation"] = (
+                        run_ai_log_analysis(result)
+                    )
+
                 except (ValueError, RuntimeError) as error:
-                    # Preserve the successful static findings if AI is not
-                    # configured or the AI explanation cannot be completed.
+
                     response_data["ai_explanation"] = {
                         "success": False,
                         "error": str(error)
                     }
+
                 except Exception as error:
-                    print("[MADA] AI log explanation error:", str(error))
+
+                    print(
+                        "[MADA] AI log explanation error:",
+                        str(error)
+                    )
+
                     response_data["ai_explanation"] = {
                         "success": False,
                         "error": (
-                            "AI log explanation failed. Check the provider "
-                            "configuration and backend logs."
+                            "AI log explanation failed. Check the "
+                            "provider configuration and backend logs."
                         )
                     }
 
             self.send_json(200, response_data)
+
             return
 
         # ----------------------------------------------------
@@ -824,6 +952,61 @@ class MADARequestHandler(BaseHTTPRequestHandler):
                 self.send_json(500, {
                     "success": False,
                     "error": "Mule XML analysis failed."
+                })
+
+            return
+
+        # ----------------------------------------------------
+        # REQUIREMENT ANALYSIS
+        # ----------------------------------------------------
+
+        if path == "/analyze/requirements":
+
+            requirement_text = data.get(
+                "requirement_text"
+            )
+
+            try:
+
+                result = run_requirement_analysis(
+                    requirement_text
+                )
+
+                self.send_json(200, {
+                    "success": True,
+                    "message": (
+                        "Requirement analysis completed successfully."
+                    ),
+                    "result": result
+                })
+
+            except ValueError as error:
+
+                self.send_json(400, {
+                    "success": False,
+                    "error": str(error)
+                })
+
+            except RuntimeError as error:
+
+                self.send_json(502, {
+                    "success": False,
+                    "error": str(error)
+                })
+
+            except Exception as error:
+
+                print(
+                    "[MADA] Requirement analysis error:",
+                    str(error)
+                )
+
+                self.send_json(502, {
+                    "success": False,
+                    "error": (
+                        "Requirement analysis failed. "
+                        "Check provider configuration and backend logs."
+                    )
                 })
 
             return
@@ -1000,7 +1183,6 @@ class MADARequestHandler(BaseHTTPRequestHandler):
                 -MAX_HISTORY_MESSAGES:
             ]
 
-            # System prompt is sent once per request.
             messages = [
                 {
                     "role": "system",
@@ -1023,8 +1205,6 @@ class MADARequestHandler(BaseHTTPRequestHandler):
                     model
                 )
 
-                # Store only user and assistant messages.
-                # Never store the system prompt.
                 CHAT_HISTORY.append({
                     "role": "user",
                     "content": message.strip()
@@ -1101,6 +1281,10 @@ def start_server():
     print(f" XML Analysis: http://{HOST}:{PORT}/analyze/xml")
     print(f" Log Analysis: http://{HOST}:{PORT}/analyze/log")
     print(f" AI Analysis: http://{HOST}:{PORT}/analyze/ai")
+    print(
+        " Requirement Analysis: "
+        "http://127.0.0.1:8000/analyze/requirements"
+    )
     print("----------------------------------------")
 
     try:

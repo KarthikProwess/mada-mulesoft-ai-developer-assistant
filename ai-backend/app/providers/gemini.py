@@ -18,6 +18,8 @@ class GeminiProvider:
         "models/{model}:generateContent"
     )
 
+    DEFAULT_MAX_OUTPUT_TOKENS = 2048
+
     def __init__(self, api_key=None):
         self.api_key = api_key
 
@@ -25,6 +27,7 @@ class GeminiProvider:
         return self.MODELS
 
     def test_connection(self):
+
         if not self.api_key:
             raise RuntimeError(
                 "Gemini API key is missing."
@@ -32,7 +35,12 @@ class GeminiProvider:
 
         return True
 
-    def generate_response(self, messages, model):
+    def generate_response(
+        self,
+        messages,
+        model,
+        max_output_tokens=None
+    ):
 
         if not self.api_key:
             raise RuntimeError(
@@ -45,12 +53,35 @@ class GeminiProvider:
                 "Unsupported Gemini model: " + str(model)
             )
 
+        output_limit = (
+            max_output_tokens
+            if max_output_tokens is not None
+            else self.DEFAULT_MAX_OUTPUT_TOKENS
+        )
+
+        if (
+            isinstance(output_limit, bool)
+            or not isinstance(output_limit, int)
+            or output_limit <= 0
+        ):
+            raise ValueError(
+                "max_output_tokens must be a positive integer."
+            )
+
         contents = []
+        system_instructions = []
 
         for item in messages:
 
             role = item.get("role", "user")
             content = item.get("content", "")
+
+            if not isinstance(content, str):
+                content = str(content)
+
+            if role == "system":
+                system_instructions.append(content)
+                continue
 
             gemini_role = (
                 "model" if role == "assistant" else "user"
@@ -60,23 +91,32 @@ class GeminiProvider:
                 "role": gemini_role,
                 "parts": [
                     {
-                        "text": str(content)
+                        "text": content
                     }
                 ]
             })
 
         if not contents:
             raise RuntimeError(
-                "No messages were provided to Gemini."
+                "No user or assistant messages were provided to Gemini."
             )
 
         payload = {
             "contents": contents,
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": 2048
+                "maxOutputTokens": output_limit
             }
         }
+
+        if system_instructions:
+            payload["systemInstruction"] = {
+                "parts": [
+                    {
+                        "text": "\n\n".join(system_instructions)
+                    }
+                ]
+            }
 
         url = self.API_URL.format(model=model)
 
@@ -101,7 +141,10 @@ class GeminiProvider:
                     f"{attempt + 1}/{max_attempts}"
                 )
 
-                with urlopen(request, timeout=180) as response:
+                with urlopen(
+                    request,
+                    timeout=180
+                ) as response:
 
                     result = json.loads(
                         response.read().decode("utf-8")
@@ -114,8 +157,25 @@ class GeminiProvider:
                         "Gemini returned no response candidates."
                     )
 
+                candidate = candidates[0]
+
+                finish_reason = candidate.get("finishReason")
+
+                if finish_reason == "MAX_TOKENS":
+                    raise RuntimeError(
+                        "Gemini response was truncated because it "
+                        "reached the output token limit. Increase "
+                        "the limit or simplify the requirement."
+                    )
+
+                if finish_reason in ("SAFETY", "RECITATION"):
+                    raise RuntimeError(
+                        "Gemini could not complete the response. "
+                        "Finish reason: " + finish_reason
+                    )
+
                 parts = (
-                    candidates[0]
+                    candidate
                     .get("content", {})
                     .get("parts", [])
                 )
@@ -123,15 +183,17 @@ class GeminiProvider:
                 answer = "\n".join(
                     part.get("text", "")
                     for part in parts
-                    if part.get("text")
+                    if isinstance(part, dict)
+                    and isinstance(part.get("text"), str)
+                    and part.get("text")
                 )
 
-                if not answer:
+                if not answer.strip():
                     raise RuntimeError(
                         "Gemini returned an empty response."
                     )
 
-                return answer
+                return answer.strip()
 
             except HTTPError as error:
 
@@ -159,37 +221,26 @@ class GeminiProvider:
                     time.sleep(wait_seconds)
                     continue
 
-                try:
-
-                    error_body = error.read().decode("utf-8")
-                    details = json.loads(error_body)
-
-                    message = (
-                        details.get("error", {}).get("message")
-                        or error_body
-                    )
-
-                except Exception:
-
-                    message = (
-                        "Unable to read Gemini error details."
-                    )
-
                 raise RuntimeError(
-                    f"Gemini API error ({error.code}): {message}"
+                    f"Gemini API error ({error.code}). "
+                    "Check your API key, model access and request."
                 ) from None
 
-            except URLError as error:
-
+            except URLError:
                 raise RuntimeError(
-                    f"Could not connect to Gemini: {error.reason}"
+                    "Could not connect to Gemini. "
+                    "Check your network connection."
                 ) from None
 
             except TimeoutError:
-
                 raise RuntimeError(
                     "Gemini request timed out after 180 seconds. "
-                    "Please check your connection and try again."
+                    "Please try again."
+                ) from None
+
+            except json.JSONDecodeError:
+                raise RuntimeError(
+                    "Gemini returned an invalid JSON response."
                 ) from None
 
         raise RuntimeError(
